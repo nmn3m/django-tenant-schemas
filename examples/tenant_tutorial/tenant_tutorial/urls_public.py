@@ -1,7 +1,7 @@
-from django.conf.urls import url
 from tenant_tutorial.views import HomeView
+from django.urls import path
 
 
 urlpatterns = [
-    url(r'^$', HomeView.as_view()),
+    path('', HomeView.as_view()),
 ]
