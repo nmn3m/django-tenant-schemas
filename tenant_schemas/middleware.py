@@ -20,7 +20,7 @@ such as inspecting the header, or extracting it from some OAuth token.
 """
 
 
-class BaseTenantMiddleware(django.utils.deprecation.MiddlewareMixin):
+class BaseTenantMiddleware:
     TENANT_NOT_FOUND_EXCEPTION = Http404
 
     """
@@ -29,6 +29,9 @@ class BaseTenantMiddleware(django.utils.deprecation.MiddlewareMixin):
     of TENANT_MODEL. We have three parameters for backwards compatibility
     (the request would be enough).
     """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
 
     def get_tenant(self, model, hostname, request):
         raise NotImplementedError
@@ -39,7 +42,7 @@ class BaseTenantMiddleware(django.utils.deprecation.MiddlewareMixin):
         """
         return remove_www(request.get_host().split(":")[0]).lower()
 
-    def process_request(self, request):
+    def __call__(self, request):
         # Connection needs first to be at the public schema, as this is where
         # the tenant metadata is stored.
         connection.set_schema_to_public()
@@ -69,6 +72,7 @@ class BaseTenantMiddleware(django.utils.deprecation.MiddlewareMixin):
             and request.tenant.schema_name == get_public_schema_name()
         ):
             request.urlconf = settings.PUBLIC_SCHEMA_URLCONF
+        return self.get_response(request)
 
 
 class TenantMiddleware(BaseTenantMiddleware):
