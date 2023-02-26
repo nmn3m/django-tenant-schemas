@@ -66,9 +66,10 @@ class DatabaseSchemaIntrospection(BaseDatabaseIntrospection):
             FROM pg_catalog.pg_class c
             LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind IN ('f', 'm', 'p', 'r', 'v')
-                AND n.nspname NOT IN ('pg_catalog', 'pg_toast')
+                AND n.nspname = %s
                 AND pg_catalog.pg_table_is_visible(c.oid)
-        """
+        """,
+            [self.connection.schema_name],
         )
         return [
             TableInfo(*row)
@@ -100,10 +101,10 @@ class DatabaseSchemaIntrospection(BaseDatabaseIntrospection):
             JOIN pg_namespace n ON c.relnamespace = n.oid
             WHERE c.relkind IN ('f', 'm', 'p', 'r', 'v')
                 AND c.relname = %s
-                AND n.nspname NOT IN ('pg_catalog', 'pg_toast')
+                AND n.nspname = %s
                 AND pg_catalog.pg_table_is_visible(c.oid)
         """,
-            [table_name],
+            [table_name, self.connection.schema_name],
         )
         field_map = {line[0]: line[1:] for line in cursor.fetchall()}
         cursor.execute(
@@ -138,10 +139,12 @@ class DatabaseSchemaIntrospection(BaseDatabaseIntrospection):
                 JOIN pg_class tbl ON tbl.oid = d.refobjid
                     AND tbl.relname = %s
                     AND pg_catalog.pg_table_is_visible(tbl.oid)
+                JOIN pg_namespace AS ns ON tbl.relnamespace = ns.oid
             WHERE
-                s.relkind = 'S';
+                s.relkind = 'S'
+                AND ns.nspname = %s;
         """,
-            [table_name],
+            [table_name, self.connection.schema_name],
         )
         return [
             {"name": row[0], "table": table_name, "column": row[1]}
@@ -163,13 +166,15 @@ class DatabaseSchemaIntrospection(BaseDatabaseIntrospection):
                 pg_attribute a1 ON c1.oid = a1.attrelid AND a1.attnum = con.conkey[1]
             LEFT JOIN
                 pg_attribute a2 ON c2.oid = a2.attrelid AND a2.attnum = con.confkey[1]
+            LEFT JOIN pg_catalog.pg_namespace n1 ON n1.oid = con.connamespace
             WHERE
                 c1.relname = %s AND
                 con.contype = 'f' AND
                 c1.relnamespace = c2.relnamespace AND
-                pg_catalog.pg_table_is_visible(c1.oid)
+                pg_catalog.pg_table_is_visible(c1.oid) AND
+                n1.nspname = %s
         """,
-            [table_name],
+            [table_name, self.connection.schema_name],
         )
         return {row[0]: (row[2], row[1]) for row in cursor.fetchall()}
 
@@ -202,9 +207,11 @@ class DatabaseSchemaIntrospection(BaseDatabaseIntrospection):
                 cl.reloptions
             FROM pg_constraint AS c
             JOIN pg_class AS cl ON c.conrelid = cl.oid
+            JOIN pg_namespace AS ns ON cl.relnamespace = ns.oid
             WHERE cl.relname = %s AND pg_catalog.pg_table_is_visible(cl.oid)
+            AND ns.nspname = %s
         """,
-            [table_name],
+            [table_name, self.connection.schema_name],
         )
         for constraint, columns, kind, used_cols, options in cursor.fetchall():
             constraints[constraint] = {
