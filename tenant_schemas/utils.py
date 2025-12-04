@@ -1,15 +1,11 @@
 from contextlib import contextmanager
 
+from django.apps import apps, AppConfig
 from django.conf import settings
+from django.core import mail
 from django.db import connection
 
-try:
-    from django.apps import apps, AppConfig
-    get_model = apps.get_model
-except ImportError:
-    from django.db.models.loading import get_model
-    AppConfig = None
-from django.core import mail
+get_model = apps.get_model
 
 
 @contextmanager
@@ -108,11 +104,9 @@ def schema_exists(schema_name):
 
 def app_labels(apps_list):
     """
-    Returns a list of app labels of the given apps_list, now properly handles
-     new Django 1.7+ application registry.
+    Returns a list of app labels of the given apps_list using the
+    Django application registry.
 
-    https://docs.djangoproject.com/en/1.8/ref/applications/#django.apps.AppConfig.label
+    https://docs.djangoproject.com/en/5.2/ref/applications/#django.apps.AppConfig.label
     """
-    if AppConfig is None:
-        return [app.split('.')[-1] for app in apps_list]
     return [AppConfig.create(app).label for app in apps_list]
