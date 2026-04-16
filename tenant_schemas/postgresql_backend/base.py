@@ -5,6 +5,7 @@ import psycopg2
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.db import DEFAULT_DB_ALIAS
 import django.db.utils
 
 from tenant_schemas.utils import get_public_schema_name, get_limit_set_calls
@@ -40,9 +41,45 @@ def _check_schema_name(name):
         raise ValidationError("Invalid string used for the schema name.")
 
 
+# Cache for replica aliases — computed once on first access.
+_replica_aliases_cache = None
+
+
+def get_replica_aliases():
+    """
+    Returns the list of replica database aliases.
+
+    Configure explicitly:
+        TENANT_REPLICA_DATABASES = ['replica']
+
+    Or auto-detected: any non-default database using the
+    tenant_schemas.postgresql_backend engine.
+    """
+    global _replica_aliases_cache
+    if _replica_aliases_cache is not None:
+        return _replica_aliases_cache
+
+    explicit = getattr(settings, 'TENANT_REPLICA_DATABASES', None)
+    if explicit is not None:
+        _replica_aliases_cache = list(explicit)
+    else:
+        _replica_aliases_cache = [
+            alias for alias, config in settings.DATABASES.items()
+            if alias != DEFAULT_DB_ALIAS
+            and config.get('ENGINE') == 'tenant_schemas.postgresql_backend'
+        ]
+    return _replica_aliases_cache
+
+
 class DatabaseWrapper(original_backend.DatabaseWrapper):
     """
-    Adds the capability to manipulate the search_path using set_tenant and set_schema_name
+    Adds the capability to manipulate the search_path using set_tenant and set_schema_name.
+
+    When TENANT_PROPAGATE_TO_REPLICAS = True in settings, set_tenant() and
+    set_schema() automatically propagate to all configured replica databases.
+    This is required when using a read/write database router (like
+    TenantReplicaRouter) so that reads routed to the replica have the
+    correct tenant search_path.
     """
     include_public_schema = True
 
@@ -63,18 +100,40 @@ class DatabaseWrapper(original_backend.DatabaseWrapper):
         # Django's rollback clears the search path so we have to set it again the next time.
         self.search_path_set = False
 
+    def _propagate_to_replicas(self, method_name, *args, **kwargs):
+        """
+        Propagate a set_tenant/set_schema call to all replica connections.
+        Only runs on the primary (default) connection to avoid infinite loops.
+        Only runs when TENANT_PROPAGATE_TO_REPLICAS = True.
+        """
+        if not getattr(settings, 'TENANT_PROPAGATE_TO_REPLICAS', False):
+            return
+        if self.alias != DEFAULT_DB_ALIAS:
+            return
+        from django.db import connections
+        for alias in get_replica_aliases():
+            conn = connections[alias]
+            getattr(conn, method_name)(*args, **kwargs)
+
     def set_tenant(self, tenant, include_public=True):
         """
         Main API method to current database schema,
         but it does not actually modify the db connection.
-        """
-        self.set_schema(tenant.schema_name, include_public)
-        self.tenant = tenant
 
-    def set_schema(self, schema_name, include_public=True):
+        When TENANT_PROPAGATE_TO_REPLICAS is True, also sets the tenant
+        on all replica connections (with the real tenant object, not FakeTenant).
+        """
+        self.set_schema(tenant.schema_name, include_public, _propagate=False)
+        self.tenant = tenant
+        self._propagate_to_replicas('set_tenant', tenant, include_public)
+
+    def set_schema(self, schema_name, include_public=True, _propagate=True):
         """
         Main API method to current database schema,
         but it does not actually modify the db connection.
+
+        When TENANT_PROPAGATE_TO_REPLICAS is True and _propagate is True,
+        also sets the schema on all replica connections.
         """
         self.tenant = FakeTenant(schema_name=schema_name)
         self.schema_name = schema_name
@@ -89,6 +148,8 @@ class DatabaseWrapper(original_backend.DatabaseWrapper):
         # the id 15. if 14 is cached instead of 15, the permissions for the
         # wrong model will be fetched.
         ContentType.objects.clear_cache()
+        if _propagate:
+            self._propagate_to_replicas('set_schema', schema_name, include_public)
 
     def set_schema_to_public(self):
         """
